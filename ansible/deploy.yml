@@ -1,0 +1,91 @@
+---
+- name: Deploy the tested campaign image
+  hosts: campaign
+  gather_facts: false
+  vars:
+    image_ref: "{{ lookup('ansible.builtin.env', 'IMAGE_REF') }}"
+    app: campaign-planner-hw3
+    owner: informator5454-sketch/campaign-planner
+    binding: "127.0.0.1:18087:8080"
+  tasks:
+    - name: Accept only a digest from this project
+      ansible.builtin.assert:
+        that:
+          - image_ref is match('^ghcr[.]io/informator5454-sketch/campaign-planner@sha256:[a-f0-9]{64}$')
+
+    - name: Check Docker access
+      ansible.builtin.command: docker info
+      changed_when: false
+      no_log: true
+
+    - name: Inspect the existing container
+      ansible.builtin.command: docker container inspect {{ app }}
+      register: current
+      changed_when: false
+      failed_when: current.rc != 0 and 'No such' not in current.stderr
+      no_log: true
+
+    - name: Read current configuration
+      ansible.builtin.set_fact:
+        old: "{{ (current.stdout | from_json | first) if current.rc == 0 else {} }}"
+      no_log: true
+
+    - name: Protect any unrelated container with the same name
+      ansible.builtin.assert:
+        that:
+          - current.rc != 0 or (old.Config.Labels | default({}, true)).get('edu.campaign.owner', '') == owner
+
+    - name: Check whether an update is needed
+      ansible.builtin.set_fact:
+        replace_app: >-
+          {{ current.rc != 0 or old.Config.Image != image_ref or
+             old.HostConfig.RestartPolicy.Name != 'unless-stopped' or
+             old.HostConfig.PortBindings.get('8080/tcp', []) !=
+             [{'HostIp':'127.0.0.1', 'HostPort':'18087'}] }}
+
+    - name: Look for the published digest locally
+      ansible.builtin.command: docker image inspect {{ image_ref }}
+      register: cached
+      changed_when: false
+      failed_when: cached.rc != 0 and 'No such' not in cached.stderr
+      no_log: true
+
+    - name: Download the public image before replacing anything
+      ansible.builtin.command: docker pull {{ image_ref }}
+      when: cached.rc != 0
+      changed_when: true
+
+    - name: Remove only the previous managed version
+      ansible.builtin.command: docker container rm -f {{ app }}
+      when: current.rc == 0 and replace_app
+      changed_when: true
+
+    - name: Start the new version on the server loopback interface
+      ansible.builtin.command: >-
+        docker run -d --name {{ app }} --restart unless-stopped
+        --label edu.campaign.owner={{ owner }} --publish {{ binding }}
+        --memory 256m --cpus 0.5 --cap-drop ALL --security-opt no-new-privileges
+        {{ image_ref }}
+      when: replace_app
+      changed_when: true
+
+    - name: Resume a stopped instance without replacing it
+      ansible.builtin.command: docker start {{ app }}
+      when: not replace_app and not old.State.Running
+      changed_when: true
+
+    - name: Verify the business result on the remote server
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:18087/api/forecast?budget=50000&cpc=50&conversion=5"
+        use_proxy: false
+        return_content: true
+        status_code: 200
+        timeout: 5
+      register: result
+      until: result.status == 200 and result.json.clicks == 1000 and result.json.leads == 50 and result.json.costPerLead == 1000 and result.json.spend == 50000
+      retries: 15
+      delay: 2
+
+    - name: Print the verified response
+      ansible.builtin.debug:
+        msg: "Remote HTTP {{ result.status }} / {{ result.content }}"

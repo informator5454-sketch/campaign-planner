@@ -51,8 +51,90 @@ jobs:
           path: target/campaign-planner.jar
           if-no-files-found: error
 
+  sast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          output: codeql
+          upload: never
+      - name: Save SAST
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeql-results
+          path: codeql/*.sarif
+          if-no-files-found: error
+      - name: Require clean CodeQL results
+        run: |
+          count=$(jq -s '[.[].runs[].results[]?] | length' codeql/*.sarif)
+          echo "CodeQL findings: $count" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$count" = 0
+
+  sca:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Resolve direct and transitive JARs including test scope
+        run: |
+          mvn -B -ntp dependency:copy-dependencies -DincludeScope=test -DoutputDirectory=deps
+          ls deps
+          test -n "$(find deps -name '*.jar' -print -quit)"
+      - name: Scan resolved dependencies
+        run: |
+          docker run --rm -v "$PWD/deps:/deps:ro" aquasec/trivy:0.76.2 \
+            fs --scanners vuln --format json --list-all-pkgs /deps > trivy.json
+          jq -e '[.Results[]?.Packages[]?] | length > 0' trivy.json
+          jq -r '[.Results[]?.Vulnerabilities[]?] | "Trivy findings: \(length)"' trivy.json | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH" or .Severity=="CRITICAL")] | length == 0' trivy.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: trivy-results
+          path: trivy.json
+          if-no-files-found: error
+
+  secrets-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check Git history with Gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          if docker run --rm -v "$PWD:/repo:ro" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact=100 --no-banner --log-opts="--all" .; then
+            echo "Gitleaks: no leaks detected" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Gitleaks failed. Review the redacted log." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
   container:
-    needs: build
+    needs: [build, sast, sca, secrets-scan]
     strategy:
       fail-fast: false
       matrix:
@@ -148,3 +230,30 @@ jobs:
           path: |
             manifest.txt
             registry-test.log
+
+  deploy:
+    needs: publish
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency:
+      group: campaign-vps
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install 'ansible-core>=2.18,<2.20'
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+      - name: Deploy, check remote API and repeat
+        env:
+          IMAGE_REF: ${{ needs.publish.outputs.reference }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          GH_TOKEN: ${{ secrets.CODESPACE_TOKEN }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.KNOWN_HOSTS }}
+        run: bash ci/deploy.sh
