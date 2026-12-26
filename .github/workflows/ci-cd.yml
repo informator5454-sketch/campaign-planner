@@ -1,0 +1,52 @@
+name: Campaign CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Java 17 and Maven cache
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: pom.xml
+
+      - name: Unit tests and packaging
+        run: mvn --batch-mode --no-transfer-progress clean verify
+
+      - name: Test the packaged API
+        shell: bash
+        run: |
+          set -eo pipefail
+          bash tests/e2e.sh 2>&1 | tee target/e2e.log
+
+      - name: Save test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports/
+            target/e2e.log
+          if-no-files-found: warn
+
+      - name: Save executable JAR
+        uses: actions/upload-artifact@v7
+        with:
+          name: campaign-planner
+          path: target/campaign-planner.jar
+          if-no-files-found: error
