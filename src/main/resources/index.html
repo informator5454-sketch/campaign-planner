@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прогноз рекламной кампании</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f4ef;color:#1b342c;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+main{width:min(920px,92%);margin:7vh auto}
+header{display:flex;align-items:center;gap:12px;font-weight:650;font-size:17px}
+svg{background:#193f35;border-radius:10px;padding:7px}
+h1{font-size:clamp(30px,5vw,47px);letter-spacing:-.04em;line-height:1.1;margin:40px 0 25px}
+article{display:grid;grid-template-columns:1fr 1.06fr;border-radius:23px;background:white;overflow:hidden;box-shadow:0 12px 40px #1737280b}
+form,section{padding:clamp(22px,4vw,40px)}
+label{display:block;font-weight:550;margin-bottom:19px}
+input,button{display:block;width:100%;font:inherit;border-radius:10px;padding:12px 15px}
+input{margin-top:6px;border:1px solid #ccd6cf;color:inherit;background:#f9fbf9;font-size:18px}
+button{border:none;background:#cdf584;color:#173c31;font-weight:650;cursor:pointer;margin-top:27px}
+button:hover{background:#b4ed52}
+section{background:#173c31;color:white;display:flex;flex-direction:column;justify-content:center}
+h2{font-size:17px;font-weight:500;margin:0;color:#dce7dc}
+strong{font-size:clamp(35px,5vw,54px);color:#cdf584;letter-spacing:-.04em;overflow-wrap:anywhere;line-height:1.3;margin:10px 0 24px}
+dl{margin:0}dl div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;border-top:1px solid #ffffff36;padding:13px 0}
+dt{color:#dce7dc}dd{font-weight:600;margin:0}
+footer{color:#53675d;font-size:14px;margin:20px auto}
+#message{font-size:14px;color:#a82d12;margin-top:12px}#message:empty{display:none}
+@media(max-width:680px){article{grid-template-columns:1fr}main{margin:26px auto}h1{margin-top:26px}}
+</style>
+<main>
+<header><svg width="37" height="37" viewBox="0 0 24 24" aria-hidden="true"><path stroke="#cdf584" stroke-width="3.6" d="M4 20v-6m8 6V9m8 11V3"/></svg>Медиаплан</header>
+<h1>Прогноз рекламной кампании</h1>
+<article>
+<form>
+<label>Бюджет, ₽<input name="budget" inputmode="decimal" value="50000" required maxlength="12"></label>
+<label>Цена клика, ₽<input name="cpc" inputmode="decimal" value="50" required maxlength="12"></label>
+<label>Конверсия в заявку, %<input name="conversion" inputmode="decimal" value="5" required maxlength="6"></label>
+<button>Рассчитать прогноз</button>
+<div id="message" role="alert"></div>
+</form>
+<section aria-live="polite">
+<h2>Прогноз заявок</h2><strong id="leads">—</strong>
+<dl>
+<div><dt>Клики</dt><dd id="clicks">—</dd></div>
+<div><dt>Цена заявки</dt><dd id="costPerLead">—</dd></div>
+<div><dt>Расход</dt><dd id="spend">—</dd></div>
+</dl>
+</section>
+</article>
+<footer>Клики и заявки округляются вниз до целого. Расход учитывает только оплаченные клики. При нуле заявок цена заявки не рассчитывается.</footer>
+</main>
+<script>
+const form = document.querySelector('form');
+const message = document.querySelector('#message');
+const rubles = new Intl.NumberFormat('ru-RU', {style:'currency',currency:'RUB'});
+let serial = 0;
+async function calculate() {
+  const request = ++serial;
+  message.textContent = '';
+  for (const elem of document.querySelectorAll('strong, dd')) elem.textContent = '—';
+  try {
+    const response = await fetch('/api/forecast?' + new URLSearchParams(new FormData(form)));
+    if (request !== serial) return;
+    if (response.status === 400) {
+      message.textContent = 'Бюджет и цена клика должны быть больше нуля. Конверсия от 0 до 100%. Допустимо до двух знаков после запятой.';
+      return;
+    }
+    if (!response.ok) throw Error();
+    const result = await response.json();
+    if (request !== serial) return;
+    for (const key of ['clicks','leads']) document.getElementById(key).textContent = result[key].toLocaleString('ru-RU');
+    for (const key of ['costPerLead','spend']) document.getElementById(key).textContent = result[key] === null ? '—' : rubles.format(result[key]);
+  } catch {
+    if (request === serial) message.textContent = 'Сервис недоступен. Повторите расчёт позже.';
+  }
+}
+form.addEventListener('submit', event => {event.preventDefault(); calculate();});
+calculate();
+</script>
+</html>
